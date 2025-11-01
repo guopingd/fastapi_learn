@@ -1,0 +1,274 @@
+<!-- index.html -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 流式问答</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        
+        .container {
+            background-color: white;
+            border-radius: 10px;
+            padding: 20px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        
+        h1 {
+            text-align: center;
+            color: #333;
+        }
+        
+        #chat-history {
+            height: 400px;
+            overflow-y: auto;
+            border: 1px solid #ddd;
+            padding: 15px;
+            margin-bottom: 20px;
+            border-radius: 5px;
+            background-color: #fafafa;
+        }
+        
+        .message {
+            margin-bottom: 15px;
+            padding: 10px;
+            border-radius: 5px;
+        }
+        
+        .user-message {
+            background-color: #e3f2fd;
+            text-align: right;
+        }
+        
+        .assistant-message {
+            background-color: #f5f5f5;
+        }
+        
+        .system-message {
+            background-color: #fff3e0;
+        }
+        
+        #input-form {
+            display: flex;
+            gap: 10px;
+        }
+        
+        #user-input {
+            flex: 1;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 16px;
+        }
+        
+        button {
+            padding: 10px 20px;
+            background-color: #2196f3;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+        }
+        
+        button:hover {
+            background-color: #1976d2;
+        }
+        
+        button:disabled {
+            background-color: #bbdefb;
+            cursor: not-allowed;
+        }
+        
+        .typing-indicator {
+            color: #999;
+            font-style: italic;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>AI 流式问答</h1>
+        <div id="chat-history"></div>
+        <form id="input-form">
+            <input type="text" id="user-input" placeholder="请输入您的问题..." required>
+            <button type="submit" id="send-button">发送</button>
+        </form>
+    </div>
+
+    <script>
+        const chatHistory = document.getElementById('chat-history');
+        const inputForm = document.getElementById('input-form');
+        const userInput = document.getElementById('user-input');
+        const sendButton = document.getElementById('send-button');
+        
+        // 添加消息到聊天历史
+        function addMessage(role, content) {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${role}-message`;
+            
+            let roleName = '';
+            switch(role) {
+                case 'user':
+                    roleName = '用户';
+                    break;
+                case 'assistant':
+                    roleName = '助手';
+                    break;
+                case 'system':
+                    roleName = '系统';
+                    break;
+                default:
+                    roleName = role;
+            }
+            
+            messageDiv.innerHTML = `<strong>${roleName}:</strong> ${content}`;
+            chatHistory.appendChild(messageDiv);
+            chatHistory.scrollTop = chatHistory.scrollHeight;
+        }
+        
+        // 显示打字指示器
+        function showTypingIndicator() {
+            const indicator = document.createElement('div');
+            indicator.className = 'message assistant-message typing-indicator';
+            indicator.id = 'typing-indicator';
+            indicator.innerHTML = '<strong>助手:</strong> 正在输入...';
+            chatHistory.appendChild(indicator);
+            chatHistory.scrollTop = chatHistory.scrollHeight;
+        }
+        
+        // 隐藏打字指示器
+        function hideTypingIndicator() {
+            const indicator = document.getElementById('typing-indicator');
+            if (indicator) {
+                indicator.remove();
+            }
+        }
+        
+        // 处理流式响应
+        async function handleStream(response) {
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            
+            showTypingIndicator();
+            let accumulatedContent = '';
+            let assistantMessageDiv = null;
+            
+            try {
+                while (true) {
+                    const { done, value } = await reader.read();
+                    
+                    if (done) {
+                        break;
+                    }
+                    
+                    const chunk = decoder.decode(value, { stream: true });
+                    const lines = chunk.split('\n\n');
+                    
+                    for (const line of lines) {
+                        if (line.startsWith('data: ')) {
+                            const data = line.slice(6);
+                            
+                            try {
+                                const parsed = JSON.parse(data);
+                                
+                                // 处理流式内容
+                                if (parsed.choices && parsed.choices.length > 0) {
+                                    const delta = parsed.choices[0].delta;
+                                    if (delta && delta.content) {
+                                        if (!assistantMessageDiv) {
+                                            hideTypingIndicator();
+                                            assistantMessageDiv = document.createElement('div');
+                                            assistantMessageDiv.className = 'message assistant-message';
+                                            assistantMessageDiv.innerHTML = '<strong>助手:</strong> ';
+                                            chatHistory.appendChild(assistantMessageDiv);
+                                        }
+                                        
+                                        accumulatedContent += delta.content;
+                                        assistantMessageDiv.innerHTML = `<strong>助手:</strong> ${accumulatedContent}`;
+                                        chatHistory.scrollTop = chatHistory.scrollHeight;
+                                    }
+                                }
+                            } catch (e) {
+                                console.error('Error parsing JSON:', e);
+                            }
+                        }
+                    }
+                }
+            } finally {
+                reader.releaseLock();
+                hideTypingIndicator();
+            }
+        }
+        
+        // 发送消息
+        async function sendMessage() {
+            const message = userInput.value.trim();
+            if (!message) return;
+            
+            // 禁用发送按钮
+            sendButton.disabled = true;
+            const originalButtonText = sendButton.textContent;
+            sendButton.textContent = '发送中...';
+            
+            try {
+                // 添加用户消息到界面
+                addMessage('user', message);
+                
+                // 清空输入框
+                userInput.value = '';
+                
+                // 准备请求数据
+                const requestData = {
+                    messages: [
+                        { role: "system", content: "You are a helpful assistant." },
+                        { role: "user", content: message }
+                    ]
+                };
+                
+                // 发送请求到后端
+                const response = await fetch('http://localhost:8000/chat', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(requestData)
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                
+                // 处理流式响应
+                await handleStream(response);
+                
+            } catch (error) {
+                console.error('Error:', error);
+                addMessage('system', `错误: ${error.message}`);
+            } finally {
+                // 恢复发送按钮
+                sendButton.disabled = false;
+                sendButton.textContent = originalButtonText;
+            }
+        }
+        
+        // 表单提交事件
+        inputForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            await sendMessage();
+        });
+        
+        // 页面加载完成后聚焦输入框
+        window.addEventListener('load', () => {
+            userInput.focus();
+        });
+    </script>
+</body>
+</html>
